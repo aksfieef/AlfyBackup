@@ -26,22 +26,20 @@ jobs:
             [ -z "$t" ] && t=0
             if [ -z "$ZIP" ] || [ "$t" -gt "$BEST" ]; then ZIP="$z"; BEST="$t"; fi
           done
-
           if [ -z "$ZIP" ]; then echo "ZIP tidak ditemukan!"; exit 1; fi
           echo "Menggunakan ZIP: $ZIP"
-          
+
           # Simpan nama ZIP asli (tanpa .zip) sebagai cadangan nama aplikasi
           FALLBACK_NAME=$(basename "$ZIP" .zip | tr -d ' ')
-          
+
           mkdir -p ./temp_project
           unzip -q "$ZIP" -d ./temp_project
-          
+
           find ./temp_project -maxdepth 3 -name "*.zip" -exec unzip -q -o {} -d ./temp_project \;
-          
           SETTINGS=$(find ./temp_project -name "settings.gradle*" | head -n 1)
           if [ -z "$SETTINGS" ]; then echo "settings.gradle tidak ditemukan!"; exit 1; fi
           PROJ_DIR=$(dirname "$SETTINGS")
-          
+
           # Deteksi Nama Aplikasi dari settings.gradle / fallback ke nama ZIP
           APP_NAME=$(grep -rhoE 'rootProject.name *= *["'\''][^"'\'']+["'\'']' "$PROJ_DIR/settings.gradle"* 2>/dev/null | head -n 1 | sed -E 's/.*["'\'']([^"'\'']+)["'\''].*/\1/')
           if [ -z "$APP_NAME" ]; then
@@ -49,9 +47,8 @@ jobs:
           fi
           # Bersihkan spasi dari nama aplikasi agar aman jadi nama file
           APP_NAME=$(echo "$APP_NAME" | tr -d ' ')
-
-          echo "PROJ_DIR=$PROJ_DIR" >> $GITHUB_ENV
-          echo "APP_NAME=$APP_NAME" >> $GITHUB_ENV
+          echo "PROJ_DIR=$PROJ_DIR" >> "$GITHUB_ENV"
+          echo "APP_NAME=$APP_NAME" >> "$GITHUB_ENV"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -62,7 +59,8 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
+          # Harus sama dengan minimum Gradle dari Android Gradle Plugin 8.7.3.
+          gradle-version: '8.9'
 
       - name: Clean and Build Debug & Release APK
         working-directory: ${{ env.PROJ_DIR }}
@@ -83,27 +81,24 @@ jobs:
           VN=${VN:-1.0} # Default 1.0 jika tidak ketemu
           RUN_NUM=${{ github.run_number }}
           APP_NAME="${{ env.APP_NAME }}"
-          
           echo "Memproses Aplikasi: $APP_NAME Versi $VN"
-          
+
           # 2. Cari dan Rename APK Debug
           DEBUG_APK=$(find . -path "*/build/outputs/apk/debug/*.apk" | head -n 1)
-          if [ -n "$DEBUG_APK" ]; then 
+          if [ -n "$DEBUG_APK" ]; then
             cp "$DEBUG_APK" "$GITHUB_WORKSPACE/${APP_NAME}-v${VN}-debug-${RUN_NUM}.apk"
           fi
-
           # 3. Cari dan Rename APK Release
           RELEASE_APK=$(find . -path "*/build/outputs/apk/release/*.apk" | head -n 1)
-          if [ -n "$RELEASE_APK" ]; then 
+          if [ -n "$RELEASE_APK" ]; then
             cp "$RELEASE_APK" "$GITHUB_WORKSPACE/${APP_NAME}-v${VN}-release-${RUN_NUM}.apk"
           fi
 
           # 4. Simpan Tag Rilis
-          echo "APP_VER=v${VN}-${RUN_NUM}" >> $GITHUB_OUTPUT
-
+          echo "APP_VER=v${VN}-${RUN_NUM}" >> "$GITHUB_OUTPUT"
           # 5. Validasi
-          if [ ! -f "$GITHUB_WORKSPACE/${APP_NAME}-v${VN}-debug-${RUN_NUM}.apk" ] && [ ! -f "$GITHUB_WORKSPACE/${APP_NAME}-v${VN}-release-${RUN_NUM}.apk" ]; then 
-            echo "Kedua APK gagal dibuat!"; exit 1; 
+          if [ ! -f "$GITHUB_WORKSPACE/${APP_NAME}-v${VN}-debug-${RUN_NUM}.apk" ] && [ ! -f "$GITHUB_WORKSPACE/${APP_NAME}-v${VN}-release-${RUN_NUM}.apk" ]; then
+            echo "Kedua APK gagal dibuat!"; exit 1;
           fi
 
       - name: Create Release and Upload APKs

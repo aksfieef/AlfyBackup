@@ -15,7 +15,6 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -26,50 +25,25 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           ZIP=""
           BEST=0
           shopt -s nullglob
-
           for z in ./*.zip; do
             t=$(git log -1 --format=%ct -- "$z" 2>/dev/null || echo 0)
             t=${t:-0}
-
-            if [[ -z "$ZIP" || "$t" -gt "$BEST" ]]; then
-              ZIP="$z"
-              BEST="$t"
-            fi
+            if [[ -z "$ZIP" || "$t" -gt "$BEST" ]]; then ZIP="$z"; BEST="$t"; fi
           done
-
-          [[ -n "$ZIP" ]] || {
-            echo "ZIP proyek tidak ditemukan di root repository"
-            exit 1
-          }
-
+          [[ -n "$ZIP" ]] || { echo "ZIP proyek tidak ditemukan di root repository"; exit 1; }
           echo "Menggunakan ZIP: $ZIP"
-
           FALLBACK_NAME=$(basename "$ZIP" .zip | tr -d ' ')
           mkdir -p ./temp_project
           unzip -q "$ZIP" -d ./temp_project
-
-          SETTINGS=$(find ./temp_project \
-            \( -name settings.gradle -o -name settings.gradle.kts \) \
-            -print -quit)
-
-          [[ -n "$SETTINGS" ]] || {
-            echo "settings.gradle(.kts) tidak ditemukan"
-            exit 1
-          }
-
+          SETTINGS=$(find ./temp_project \( -name 'settings.gradle' -o -name 'settings.gradle.kts' \) -print -quit)
+          [[ -n "$SETTINGS" ]] || { echo "settings.gradle(.kts) tidak ditemukan"; exit 1; }
           PROJ_DIR=$(dirname "$SETTINGS")
-
-          APP_NAME=$(sed -nE \
-            's/^[[:space:]]*rootProject.name[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' \
-            "$SETTINGS" | head -n 1)
-
+          APP_NAME=$(sed -nE 's/^[[:space:]]*rootProject.name[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$SETTINGS" | head -n 1)
           APP_NAME=${APP_NAME:-$FALLBACK_NAME}
           APP_NAME=$(echo "$APP_NAME" | tr -cd '[:alnum:]_-')
-
           echo "PROJ_DIR=$PROJ_DIR" >> "$GITHUB_ENV"
           echo "APP_NAME=$APP_NAME" >> "$GITHUB_ENV"
 
@@ -79,37 +53,30 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Gradle
+      - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
+          gradle-version: '8.9'
           cache-read-only: false
 
-      - name: Build Debug and Release APK
+      - name: Clean and Build Debug & Release APK
         working-directory: ${{ env.PROJ_DIR }}
         shell: bash
         run: |
           set -euo pipefail
-
           chmod +x gradlew
-
+          ./gradlew --version
           for attempt in 1 2 3; do
             echo "Build attempt ${attempt}/3"
-
-            ./gradlew --stop || true
-
-            if ./gradlew \
-              --no-daemon \
-              --max-workers=2 \
-              clean assembleDebug assembleRelease; then
+            gradle --stop >/dev/null 2>&1 || true
+            if ./gradlew --no-daemon --max-workers=2 clean assembleDebug assembleRelease; then
               exit 0
             fi
-
             if [[ "$attempt" -lt 3 ]]; then
               sleep $((attempt * 20))
             fi
           done
-
-          echo "Build gagal setelah 3 percobaan."
+          echo "Build gagal setelah 3 percobaan. Periksa error Kotlin/Gradle di atas."
           exit 1
 
       - name: Sign Release APK
@@ -122,68 +89,25 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-
-          RELEASE_APK=$(find . -path '*/build/outputs/apk/release/*.apk' \
-            -type f -print -quit)
-
-          [[ -n "$RELEASE_APK" ]] || {
-            echo "APK Release tidak ditemukan"
-            exit 1
-          }
-
-          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" \
-            -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
-
+          RELEASE_APK=$(find . -path '*/build/outputs/apk/release/*.apk' -type f -print -quit)
+          [[ -n "$RELEASE_APK" ]] || { echo "APK Release tidak ditemukan"; exit 1; }
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
           APKSIGNER="$BUILD_TOOLS/apksigner"
-
-          [[ -x "$APKSIGNER" ]] || {
-            echo "apksigner tidak ditemukan"
-            exit 1
-          }
-
+          [[ -x "$APKSIGNER" ]] || { echo "apksigner tidak ditemukan"; exit 1; }
           KEYSTORE="$RUNNER_TEMP/alfybackup-release.jks"
-
-          if [[ -n "$KEYSTORE_BASE64" ]]; then
-            echo "Menggunakan release keystore dari GitHub Secrets."
-
-            [[ -n "$KEYSTORE_PASSWORD" && \
-               -n "$KEY_ALIAS" && \
-               -n "$KEY_PASSWORD" ]] || {
-              echo "Konfigurasi signing secrets belum lengkap."
-              exit 1
-            }
-
+          if [[ -n "${KEYSTORE_BASE64:-}" ]]; then
+            [[ -n "${KEYSTORE_PASSWORD:-}" && -n "${KEY_ALIAS:-}" && -n "${KEY_PASSWORD:-}" ]] || { echo "Signing secrets belum lengkap"; exit 1; }
             echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
           else
-            echo "::warning::Keystore permanen belum disetel. Menggunakan kunci sementara. APK dapat dipasang, tetapi pembaruan berikutnya mungkin memerlukan uninstall versi sebelumnya."
-
+            echo "::warning::Keystore permanen belum disetel. Release ditandatangani dengan kunci sementara; update berikutnya tidak dijamin dapat menimpa instalasi sebelumnya."
             TEMP_PASSWORD=$(openssl rand -hex 16)
-
-            keytool -genkeypair \
-              -keystore "$KEYSTORE" \
-              -storepass "$TEMP_PASSWORD" \
-              -keypass "$TEMP_PASSWORD" \
-              -alias alfybackup \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=AlfyBackup, OU=Android, O=AlfyBackup, C=ID"
-
+            keytool -genkeypair -keystore "$KEYSTORE" -storepass "$TEMP_PASSWORD" -keypass "$TEMP_PASSWORD" -alias alfybackup -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=AlfyBackup, OU=Android, O=AlfyBackup, C=ID"
             KEYSTORE_PASSWORD="$TEMP_PASSWORD"
             KEY_PASSWORD="$TEMP_PASSWORD"
-            KEY_ALIAS="alfybackup"
+            KEY_ALIAS=alfybackup
           fi
-
-          "$APKSIGNER" sign \
-            --ks "$KEYSTORE" \
-            --ks-key-alias "$KEY_ALIAS" \
-            --ks-pass "pass:$KEYSTORE_PASSWORD" \
-            --key-pass "pass:$KEY_PASSWORD" \
-            "$RELEASE_APK"
-
+          "$APKSIGNER" sign --ks "$KEYSTORE" --ks-key-alias "$KEY_ALIAS" --ks-pass "pass:$KEYSTORE_PASSWORD" --key-pass "pass:$KEY_PASSWORD" "$RELEASE_APK"
           "$APKSIGNER" verify --verbose "$RELEASE_APK"
-
-          echo "Release APK berhasil ditandatangani."
 
       - name: Find and Validate APKs
         id: ver
@@ -191,39 +115,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
-          VN=$(grep -rhoE 'versionName *= *"[^"]+"' \
-            --include=build.gradle.kts \
-            --include=build.gradle . \
-            | head -n 1 \
-            | sed -E 's/.*"([^"]+)".*/\1/' || true)
-
+          VN=$(grep -rhoE 'versionName *= *"[^"]+"' --include=build.gradle.kts --include=build.gradle . | head -n1 | sed -E 's/.*"([^"]+)".*/\1/' || true)
           VN=${VN:-1.0}
           RUN_NUM=${{ github.run_number }}
           APP_NAME="${{ env.APP_NAME }}"
-
-          DEBUG_APK=$(find . -path '*/build/outputs/apk/debug/*.apk' \
-            -type f -print -quit)
-
-          RELEASE_APK=$(find . -path '*/build/outputs/apk/release/*.apk' \
-            -type f -print -quit)
-
-          [[ -n "$DEBUG_APK" ]] || {
-            echo "APK Debug tidak ditemukan"
-            exit 1
-          }
-
-          [[ -n "$RELEASE_APK" ]] || {
-            echo "APK Release tidak ditemukan"
-            exit 1
-          }
-
-          cp "$DEBUG_APK" \
-            "$GITHUB_WORKSPACE/${APP_NAME}-v${VN}-debug-${RUN_NUM}.apk"
-
-          cp "$RELEASE_APK" \
-            "$GITHUB_WORKSPACE/${APP_NAME}-v${VN}-release-${RUN_NUM}.apk"
-
+          DEBUG_APK=$(find . -path '*/build/outputs/apk/debug/*.apk' -type f -print -quit)
+          RELEASE_APK=$(find . -path '*/build/outputs/apk/release/*.apk' -type f -print -quit)
+          [[ -n "$DEBUG_APK" && -n "$RELEASE_APK" ]] || { echo "APK Debug atau Release tidak ditemukan"; exit 1; }
+          cp "$DEBUG_APK" "$GITHUB_WORKSPACE/${APP_NAME}-v${VN}-debug-${RUN_NUM}.apk"
+          cp "$RELEASE_APK" "$GITHUB_WORKSPACE/${APP_NAME}-v${VN}-release-${RUN_NUM}.apk"
           echo "APP_VER=v${VN}-${RUN_NUM}" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK Artifacts

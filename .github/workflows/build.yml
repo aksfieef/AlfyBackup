@@ -69,7 +69,8 @@ jobs:
           for attempt in 1 2 3; do
             echo "Build attempt ${attempt}/3"
             gradle --stop >/dev/null 2>&1 || true
-            if ./gradlew --no-daemon --max-workers=2 clean assembleDebug assembleRelease; then
+            # Menambahkan -Pandroid.enableR8.fullMode=true untuk optimasi maksimal
+            if ./gradlew --no-daemon --max-workers=2 clean assembleDebug assembleRelease -Pandroid.enableR8.fullMode=true; then
               exit 0
             fi
             if [[ "$attempt" -lt 3 ]]; then
@@ -141,7 +142,6 @@ jobs:
           tag_name: ${{ steps.ver.outputs.APP_VER }}
           name: "${{ env.APP_NAME }} ${{ steps.ver.outputs.APP_VER }}"
           files: |
-            ${{ github.workspace }}/${{ env.APP_NAME }}-v*-debug-*.apk
             ${{ github.workspace }}/${{ env.APP_NAME }}-v*-release-*.apk
           draft: false
           prerelease: false
